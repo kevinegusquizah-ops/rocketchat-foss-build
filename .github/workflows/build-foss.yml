@@ -37,7 +37,8 @@ jobs:
           git -C /tmp/Rocket.Chat checkout --detach \
             5db7b163cbe266ee580e7c5fbd2c4aaacf79e292
 
-          git -C /tmp/Rocket.Chat log -1 --oneline
+          cd /tmp/Rocket.Chat
+          git log -1 --oneline
 
       - name: Install dependencies
         working-directory: /tmp/Rocket.Chat
@@ -49,37 +50,39 @@ jobs:
         run: |
           printf 'y\n' | yarn fossify
 
-      - name: Install Meteor 3.5.2
+      - name: Install Meteor
         run: |
           curl -fsSL \
             "https://install.meteor.com/?release=3.5.2" | sh
-
           echo "$HOME/.meteor" >> "$GITHUB_PATH"
           export PATH="$HOME/.meteor:$PATH"
           meteor --version
 
-      - name: Prepare i18n translations
+      - name: Repair i18n directory
         working-directory: /tmp/Rocket.Chat
         run: |
-          echo "Checking translation source..."
-
           test -d packages/i18n/src/locales
-
-          echo "Checking Meteor translation package..."
 
           mkdir -p apps/meteor/packages/rocketchat-i18n
 
           if [ ! -d apps/meteor/packages/rocketchat-i18n/i18n ]; then
             rm -f apps/meteor/packages/rocketchat-i18n/i18n
-
-            ln -s \
-              ../../../../packages/i18n/src/locales \
+            ln -s ../../../../packages/i18n/src/locales \
               apps/meteor/packages/rocketchat-i18n/i18n
           fi
 
-          ls -ld apps/meteor/packages/rocketchat-i18n/i18n
-
           test -d apps/meteor/packages/rocketchat-i18n/i18n
+
+      - name: Build workspace packages
+        working-directory: /tmp/Rocket.Chat
+        env:
+          NODE_OPTIONS: --max-old-space-size=12288
+        run: |
+          yarn build
+
+          echo "===== VERIFY LIVECHAT ====="
+          test -d packages/livechat/dist
+          find packages/livechat/dist -maxdepth 2 -type f | head -20
 
       - name: Build production bundle
         working-directory: /tmp/Rocket.Chat
@@ -91,9 +94,9 @@ jobs:
           test -f /tmp/dist/bundle/main.js
           test -d /tmp/dist/bundle/programs/server
 
-          echo "Production bundle generated successfully."
+          echo "PRODUCTION BUNDLE OK"
 
-      - name: Compress production bundle
+      - name: Compress bundle
         run: |
           cd /tmp/dist
 
@@ -105,7 +108,7 @@ jobs:
             "$RUNNER_TEMP/rocketchat-foss-8.9.1-bundle.tar.gz" \
             > "$RUNNER_TEMP/rocketchat-foss-8.9.1.sha256"
 
-      - name: Upload FOSS bundle
+      - name: Upload bundle
         uses: actions/upload-artifact@v4
         with:
           name: rocketchat-foss-8.9.1
