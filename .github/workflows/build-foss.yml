@@ -10,12 +10,9 @@ permissions:
 jobs:
   build-foss:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
 
     steps:
-      - name: Prepare runner
-        uses: actions/checkout@v4
-
       - name: Configure Node.js
         uses: actions/setup-node@v4
         with:
@@ -28,9 +25,9 @@ jobs:
           node --version
           yarn --version
 
-      - name: Download exact Rocket.Chat source
+      - name: Download Rocket.Chat 8.9.1
         run: |
-          git clone --filter=blob:none --no-checkout \
+          git clone --no-checkout \
             https://github.com/RocketChat/Rocket.Chat.git \
             /tmp/Rocket.Chat
 
@@ -40,27 +37,49 @@ jobs:
           git -C /tmp/Rocket.Chat checkout --detach \
             5db7b163cbe266ee580e7c5fbd2c4aaacf79e292
 
-          cd /tmp/Rocket.Chat
-          git log -1 --oneline
+          git -C /tmp/Rocket.Chat log -1 --oneline
 
-      - name: Install project dependencies
+      - name: Install dependencies
         working-directory: /tmp/Rocket.Chat
         run: |
           yarn install --immutable
 
-      - name: Convert source to FOSS
+      - name: Convert to FOSS
         working-directory: /tmp/Rocket.Chat
         run: |
           printf 'y\n' | yarn fossify
 
       - name: Install Meteor 3.5.2
         run: |
-          curl -fsSL "https://install.meteor.com/?release=3.5.2" | sh
-          echo "$HOME/.meteor" >> "$GITHUB_PATH"
+          curl -fsSL \
+            "https://install.meteor.com/?release=3.5.2" | sh
 
-      - name: Verify Meteor
-        run: |
+          echo "$HOME/.meteor" >> "$GITHUB_PATH"
+          export PATH="$HOME/.meteor:$PATH"
           meteor --version
+
+      - name: Prepare i18n translations
+        working-directory: /tmp/Rocket.Chat
+        run: |
+          echo "Checking translation source..."
+
+          test -d packages/i18n/src/locales
+
+          echo "Checking Meteor translation package..."
+
+          mkdir -p apps/meteor/packages/rocketchat-i18n
+
+          if [ ! -d apps/meteor/packages/rocketchat-i18n/i18n ]; then
+            rm -f apps/meteor/packages/rocketchat-i18n/i18n
+
+            ln -s \
+              ../../../../packages/i18n/src/locales \
+              apps/meteor/packages/rocketchat-i18n/i18n
+          fi
+
+          ls -ld apps/meteor/packages/rocketchat-i18n/i18n
+
+          test -d apps/meteor/packages/rocketchat-i18n/i18n
 
       - name: Build production bundle
         working-directory: /tmp/Rocket.Chat
@@ -72,65 +91,25 @@ jobs:
           test -f /tmp/dist/bundle/main.js
           test -d /tmp/dist/bundle/programs/server
 
-      - name: Prepare runtime Docker image
+          echo "Production bundle generated successfully."
+
+      - name: Compress production bundle
         run: |
-          mkdir -p /tmp/foss-image
-          cp -a /tmp/dist/bundle /tmp/foss-image/
+          cd /tmp/dist
 
-          cat > /tmp/foss-image/Dockerfile <<'DOCKERFILE'
-          FROM node:24-bookworm-slim
+          tar -czf \
+            "$RUNNER_TEMP/rocketchat-foss-8.9.1-bundle.tar.gz" \
+            bundle
 
-          RUN apt-get update && \
-              apt-get install -y --no-install-recommends \
-              python3 make g++ fontconfig ca-certificates && \
-              rm -rf /var/lib/apt/lists/*
+          sha256sum \
+            "$RUNNER_TEMP/rocketchat-foss-8.9.1-bundle.tar.gz" \
+            > "$RUNNER_TEMP/rocketchat-foss-8.9.1.sha256"
 
-          WORKDIR /app
-          COPY bundle /app/bundle
-
-          WORKDIR /app/bundle/programs/server
-          RUN npm install --unsafe-perm=true
-
-          RUN mkdir -p /app/uploads && \
-              useradd --system --uid 1001 rocketchat && \
-              chown -R rocketchat:rocketchat /app
-
-          USER rocketchat
-          WORKDIR /app/bundle
-
-          ENV NODE_ENV=production
-          ENV PORT=3000
-          ENV ROOT_URL=http://localhost:3000
-          ENV MONGO_URL=mongodb://mongodb:27017/rocketchat
-
-          VOLUME ["/app/uploads"]
-          EXPOSE 3000
-
-          CMD ["node", "main.js"]
-          DOCKERFILE
-
-      - name: Build experimental FOSS image
-        run: |
-          docker build \
-            -t klecore/rocketchat-foss:8.9.1 \
-            /tmp/foss-image
-
-      - name: Export Docker image
-        run: |
-          docker save \
-            klecore/rocketchat-foss:8.9.1 \
-            -o /tmp/rocketchat-foss-8.9.1.tar
-
-          gzip -1 /tmp/rocketchat-foss-8.9.1.tar
-
-          sha256sum /tmp/rocketchat-foss-8.9.1.tar.gz \
-            > /tmp/rocketchat-foss-8.9.1.sha256
-
-      - name: Upload FOSS Docker image
+      - name: Upload FOSS bundle
         uses: actions/upload-artifact@v4
         with:
           name: rocketchat-foss-8.9.1
           path: |
-            /tmp/rocketchat-foss-8.9.1.tar.gz
-            /tmp/rocketchat-foss-8.9.1.sha256
+            ${{ runner.temp }}/rocketchat-foss-8.9.1-bundle.tar.gz
+            ${{ runner.temp }}/rocketchat-foss-8.9.1.sha256
           retention-days: 7
