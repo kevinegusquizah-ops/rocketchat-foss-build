@@ -55,29 +55,32 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import re
+          import json
 
-          # 1. Remove Enterprise federation dependency from settings
+          # 1. Federation service
           p = Path("apps/meteor/server/settings/federation-service.ts")
           s = p.read_text()
 
           old_import = "import { generateEd25519RandomSecretKey } from '@rocket.chat/federation-matrix';"
           new_import = "import { randomBytes } from 'node:crypto';"
 
-          if old_import not in s:
-              raise SystemExit("Federation service import not found")
-
-          s = s.replace(old_import, new_import, 1)
+          if old_import in s:
+              s = s.replace(old_import, new_import, 1)
+          elif new_import not in s:
+              raise SystemExit("Federation service import is unexpected")
 
           old_key = "generateEd25519RandomSecretKey().toString('base64')"
           new_key = "randomBytes(32).toString('base64')"
 
-          if old_key not in s:
-              raise SystemExit("Federation key generator not found")
+          if old_key in s:
+              s = s.replace(old_key, new_key, 1)
+          elif new_key not in s:
+              raise SystemExit("Federation key generator is unexpected")
 
-          s = s.replace(old_key, new_key, 1)
           p.write_text(s)
 
-          # 2. Remove Enterprise federation logic from /invite
+          # 2. Invite command
           p = Path("apps/meteor/server/slashcommands/invite/server.ts")
           s = p.read_text()
 
@@ -101,34 +104,41 @@ jobs:
           ]
 
           for old, new in replacements:
-              if old not in s:
-                  raise SystemExit(f"Expected import not found: {old}")
-              s = s.replace(old, new, 1)
+              if old in s:
+                  s = s.replace(old, new, 1)
+              elif old not in s and new not in s:
+                  raise SystemExit(f"Unexpected invite import: {old}")
 
           start = s.find("// Get room information for federation check")
           end = s.find(
               "const users = await Users.findByUsernames(usernames).toArray();"
           )
 
-          if start < 0 or end < 0 or start >= end:
-              raise SystemExit("Could not locate invite federation block")
+          if start >= 0 and end >= 0 and start < end:
+              line_start = s.rfind("\n", 0, start) + 1
+              s = s[:line_start] + s[end:]
+          elif end < 0:
+              raise SystemExit("Normal invite user lookup is missing")
 
-          line_start = s.rfind("\n", 0, start) + 1
+          if "const users = await Users.findByUsernames(usernames).toArray();" not in s:
+              raise SystemExit("Invite user lookup verification failed")
 
-          # Preserve the normal user lookup query
-          s = s[:line_start] + s[end:]
           p.write_text(s)
 
-          # 3. Remove federation-matrix from Meteor dependencies
+          # 3. Remove federation-matrix dependency if still present
           p = Path("apps/meteor/package.json")
           s = p.read_text()
 
-          dependency = '\t\t\t\t"@rocket.chat/federation-matrix": "workspace:^",\n'
+          s, count = re.subn(
+              r'^\s*"@rocket\.chat/federation-matrix"\s*:\s*"workspace:\^",\s*\n',
+              '',
+              s,
+              count=1,
+              flags=re.MULTILINE
+          )
 
-          if dependency not in s:
-              raise SystemExit("federation-matrix dependency not found")
-
-          p.write_text(s.replace(dependency, "", 1))
+          json.loads(s)
+          p.write_text(s)
 
           print("FOSS compatibility fixes applied.")
           PY
