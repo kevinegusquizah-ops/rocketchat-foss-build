@@ -50,10 +50,107 @@ jobs:
         run: |
           printf 'y\n' | yarn fossify
 
+      - name: Apply FOSS compatibility fixes
+        working-directory: /tmp/Rocket.Chat
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          # 1. Remove Enterprise federation dependency from settings
+          p = Path("apps/meteor/server/settings/federation-service.ts")
+          s = p.read_text()
+
+          old_import = "import { generateEd25519RandomSecretKey } from '@rocket.chat/federation-matrix';"
+          new_import = "import { randomBytes } from 'node:crypto';"
+
+          if old_import not in s:
+              raise SystemExit("Federation service import not found")
+
+          s = s.replace(old_import, new_import, 1)
+
+          old_key = "generateEd25519RandomSecretKey().toString('base64')"
+          new_key = "randomBytes(32).toString('base64')"
+
+          if old_key not in s:
+              raise SystemExit("Federation key generator not found")
+
+          s = s.replace(old_key, new_key, 1)
+          p.write_text(s)
+
+          # 2. Remove Enterprise federation logic from /invite
+          p = Path("apps/meteor/server/slashcommands/invite/server.ts")
+          s = p.read_text()
+
+          replacements = [
+              (
+                  "import { api, FederationMatrix, isMeteorError } from '@rocket.chat/core-services';",
+                  "import { api, isMeteorError } from '@rocket.chat/core-services';"
+              ),
+              (
+                  "import { validateFederatedUsername } from '@rocket.chat/federation-matrix';\n",
+                  ""
+              ),
+              (
+                  "import { Subscriptions, Users, Rooms } from '@rocket.chat/models';",
+                  "import { Subscriptions, Users } from '@rocket.chat/models';"
+              ),
+              (
+                  "import { FederationActions } from '../../services/room/hooks/BeforeFederationActions';\n",
+                  ""
+              )
+          ]
+
+          for old, new in replacements:
+              if old not in s:
+                  raise SystemExit(f"Expected import not found: {old}")
+              s = s.replace(old, new, 1)
+
+          start = s.find("// Get room information for federation check")
+          end = s.find(
+              "const users = await Users.findByUsernames(usernames).toArray();"
+          )
+
+          if start < 0 or end < 0 or start >= end:
+              raise SystemExit("Could not locate invite federation block")
+
+          line_start = s.rfind("\n", 0, start) + 1
+
+          # Preserve the normal user lookup query
+          s = s[:line_start] + s[end:]
+          p.write_text(s)
+
+          # 3. Remove federation-matrix from Meteor dependencies
+          p = Path("apps/meteor/package.json")
+          s = p.read_text()
+
+          dependency = '\t\t\t\t"@rocket.chat/federation-matrix": "workspace:^",\n'
+
+          if dependency not in s:
+              raise SystemExit("federation-matrix dependency not found")
+
+          p.write_text(s.replace(dependency, "", 1))
+
+          print("FOSS compatibility fixes applied.")
+          PY
+
+          echo "===== VERIFY INVITE QUERY ====="
+          grep -n 'findByUsernames' \
+            apps/meteor/server/slashcommands/invite/server.ts
+
+          echo "===== VERIFY FEDERATION REFERENCES ====="
+          if grep -R -n 'federation-matrix' \
+            apps/meteor/server apps/meteor/package.json; then
+            echo "ERROR: Enterprise federation reference remains"
+            exit 1
+          fi
+
+          echo "FOSS compatibility verification OK"
+
       - name: Install Meteor
         run: |
           curl -fsSL \
             "https://install.meteor.com/?release=3.5.2" | sh
+
           echo "$HOME/.meteor" >> "$GITHUB_PATH"
           export PATH="$HOME/.meteor:$PATH"
           meteor --version
